@@ -1,0 +1,5 @@
+"""Clean Buster - find and safely remove unwanted files on Windows."""
+__app_name__ = "Clean Buster"
+__version__ = "1.0.0"
+__publisher__ = "Clean Buster Project"
+__license__ = "GPL-3.0-or-later"
