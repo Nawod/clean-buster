@@ -6,8 +6,8 @@
 
 <p align="center">
   <b>Find and safely remove unwanted files on Windows.</b><br>
-  Junk caches, huge forgotten files, unused downloads and apps you no longer use, with a clear
-  explanation of what happens before anything is deleted.
+  Junk caches, huge forgotten files, unused apps and leftover background processes, with a clear
+  explanation of what happens before anything is deleted or closed.
 </p>
 
 <p align="center">
@@ -15,17 +15,24 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/junk.png" width="860" alt="Clean Buster junk files screen">
+  <img src="docs/screenshots/suggestions.png" width="860" alt="Clean Buster suggestions screen">
 </p>
 
 ## Features
 
-- **Junk files.** About 35 cache and temp locations that Windows and apps rebuild by themselves: temp
+- **Suggestions.** One click checks junk, files, programs and memory, then lists what is worth doing, biggest first.
+- **Junk files.** About 50 cache and temp locations that Windows and apps rebuild by themselves: temp
   folders, thumbnail cache, crash dumps, error reports, Windows Update download cache, Delivery
   Optimization, GPU shader caches, browser caches (Chrome, Edge, Brave, Vivaldi, Opera, Firefox),
-  Teams, Discord, Slack, Spotify, Steam, VS Code, npm / yarn / pip / NuGet / Go caches, and the Recycle Bin.
+  Teams, Discord, Slack, WhatsApp, CapCut, Spotify, Steam, VS Code, npm / yarn / pip / NuGet / Go caches,
+  downloaded AI models, and the Recycle Bin.
+- **Junk without a fixed address.** Temp folders that tools keep on any drive, web build output (`.next`, `.angular` …),
+  `node_modules`, Python environments, and caches of any Electron or WebView2 app. You can add your own folders too.
+- **Memory.** Running programs by memory use, likely leftover background processes, and apps that start with
+  Windows. Programs are asked to close normally first.
 - **Large files.** The biggest files on every local drive (or one folder you choose), with a
   breakdown of where your space goes by type.
+- **Extra copies.** Large files that are stored more than once, compared completely before they are shown as copies.
 - **Unused files.** Files you haven't opened or changed in 3 months to 2 years, with a quick
   "only Downloads" filter.
 - **Unused apps.** Installed programs and when you last ran them. Uninstalling opens the program's
@@ -37,6 +44,14 @@
 
 <p align="center">
   <img src="docs/screenshots/large-files.png" width="860" alt="Large files with impact ratings">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/junk.png" width="860" alt="Junk files grouped by type">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/memory.png" width="860" alt="Running programs by memory use">
 </p>
 
 ## What happens if I delete it?
@@ -68,6 +83,10 @@ file's location, type and owning program. Clean Buster never opens or uploads yo
 - The window can only delete items that its own scan found. It never takes arbitrary paths.
 - Junk cleaning only deletes files *inside* known cache folders (never the folder itself) and never
   follows junctions or symbolic links out of them. Temp files younger than 24 hours are left alone.
+- Temp folders and project folders that were found by name always start unticked. Creative project files (`.blend`,
+  `.psd`, `.prproj` …) inside temp folders are kept, and projects that a running program uses are locked.
+- Windows, driver and security processes can't be closed. A program is only forced to close after a second confirmation.
+- Startup apps are switched off the way Task Manager does it, so you can switch them on again.
 - `Windows`, `Program Files`, `ProgramData`, the page file, the hibernation file, `$Recycle.Bin` and
   `System Volume Information` are never offered for deletion.
 - Shared components (Visual C++ runtimes, .NET, drivers) are never suggested as unused apps.
@@ -137,6 +156,11 @@ cleanbuster/
   rules.py     junk locations and what cleaning each one does
   impact.py    Safe / Check first / Risky ratings for files
   apps.py      installed programs, last-used dates, uninstall
+  finder.py    temp folders, project folders and app caches without a fixed address
+  memory.py    running programs, leftover processes, startup apps
+  suggest.py   duplicate check and ranked suggestions
+  pages.py     Suggestions and Memory pages
+  settings.py  folders you added (%APPDATA%\CleanBuster\settings.json)
 tests/         unit tests (safety rules, scanning, ratings)
 scripts/       build, signing and asset scripts
 installer/     Inno Setup script
@@ -152,7 +176,7 @@ Bug reports, new junk locations and better impact rules are welcome. See
 
 Inspired by [Mole](https://github.com/tw93/Mole), [Cleanly](https://github.com/0xCodez/cleanly) and the
 [Winapp2](https://github.com/MoscaDotTo/Winapp2) cleaning database. Built with
-[PySide6 / Qt](https://doc.qt.io/qtforpython/), packaged with [PyInstaller](https://pyinstaller.org/)
+[PySide6 / Qt](https://doc.qt.io/qtforpython/) and [psutil](https://github.com/giampaolo/psutil), packaged with [PyInstaller](https://pyinstaller.org/)
 and [Inno Setup](https://jrsoftware.org/isinfo.php).
 
 ## License

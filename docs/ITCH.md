@@ -24,7 +24,10 @@ itch.io → **Dashboard → Create new project**
 > safely.
 >
 > - **Junk files:** browser caches, temp files, crash dumps, shader caches, Windows Update leftovers
->   and more. Everything listed is rebuilt automatically by Windows or the app that owns it.
+>   and more. Everything ticked for you is rebuilt automatically by Windows or the app that owns it.
+> - **Suggestions:** one click checks everything and lists what is worth doing, biggest first.
+> - **Hidden leftovers:** temp folders on any drive, old project packages and build output, extra copies.
+> - **Memory:** running programs, likely leftover background processes and startup apps.
 > - **Large files:** the biggest files on all your drives, with a breakdown by type.
 > - **Unused files:** downloads and files you haven't touched in months.
 > - **Unused apps:** programs you haven't opened in a long time.
@@ -45,7 +48,7 @@ itch.io → **Dashboard → Create new project**
 Install butler once: https://itch.io/docs/butler/ then `butler login`.
 
 ```powershell
-$v = "1.0.0"
+$v = "1.1.0"
 butler push dist\CleanBuster-Setup-$v.exe        <itch-user>/clean-buster:windows-installer --userversion $v
 butler push dist\CleanBuster-$v-portable.zip     <itch-user>/clean-buster:windows-portable  --userversion $v
 ```
@@ -55,5 +58,5 @@ You can also just drag the two files onto the page's **Uploads** section in the 
 
 ## 3. GitHub release
 
-Create a tag `v1.0.0` and attach everything in `dist\` (setup, portable zip, `SHA256SUMS.txt`).
+Create a tag `v1.1.0` and attach everything in `dist\` (setup, portable zip, `SHA256SUMS.txt`).
 Paste the matching section of `CHANGELOG.md` as release notes.

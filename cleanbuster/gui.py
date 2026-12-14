@@ -12,11 +12,11 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QProgressBar,
-    QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTableView, QTableWidget,
+    QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QStyledItemDelegate, QTableView, QTableWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from cleanbuster import __version__, apps, engine
+from cleanbuster import __version__, apps, engine, finder, settings
 
 DAY = 86400
 
@@ -78,6 +78,8 @@ ICONS = {
     "old": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "apps": '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/>'
             '<rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    "suggest": '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>',
+    "memory": '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
     "shield": '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/>',
     "warn": '<path d="M12 9v4M12 17h.01M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
     "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -166,6 +168,7 @@ def stylesheet():
     QPushButton[kind="danger"]:disabled {{ background: {c['line']}; border-color: {c['line']}; color: {c['faint']}; }}
     QPushButton[kind="link"] {{ border: 0; background: transparent; color: {c['accent']}; padding: 2px 4px; }}
     QPushButton[kind="link"]:hover {{ text-decoration: underline; }}
+    QPushButton[kind="tab"]:checked {{ background: {c['accentSoft']}; color: {c['accent']}; border-color: {c['accent2']}; }}
     QComboBox, QLineEdit {{ background: {c['panel']}; border: 1px solid {c['line']}; border-radius: 7px; padding: 5px 9px; min-height: 20px; }}
     QComboBox:focus, QLineEdit:focus {{ border-color: {c['accent2']}; }}
     QComboBox QAbstractItemView {{ background: {c['panel']}; border: 1px solid {c['line']}; selection-background-color: {c['accentSoft']}; selection-color: {c['text']}; }}
@@ -406,7 +409,7 @@ class ConfirmDialog(QDialog):
             lst.addItem(f"{b:>10}    {a}")
         if len(items) > 500:
             lst.addItem(f"…and {len(items) - 500} more")
-        f = QFont("Cascadia Mono, Consolas")
+        f = QFont(["Cascadia Mono", "Consolas"])
         f.setPointSizeF(9)
         lst.setFont(f)
         lst.setMaximumHeight(min(240, 34 + 24 * min(len(items), 9)))
@@ -467,7 +470,7 @@ class InfoDialog(QDialog):
 
     def __init__(self, parent, heading, impact, facts=(), path=None, live=None, reveal=None, action="delete it"):
         super().__init__(parent)
-        self.setWindowTitle("What happens if I delete this?")
+        self.setWindowTitle(f"What happens if you {action}?")
         self.setMinimumWidth(600)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 22, 24, 20)
@@ -476,7 +479,7 @@ class InfoDialog(QDialog):
         text, col, _ = LEVELS[level]
         ic = QLabel()
         ic.setPixmap(level_pixmap(level, 22))
-        verdict = label(text)
+        verdict = label(text if action in ("delete it", "clean it") or level != "safe" else "Safe")
         verdict.setStyleSheet(f"color: {C[col]}; font-weight: 700; font-size: 11pt;")
         lay.addLayout(hbox(ic, verdict, "stretch"))
         h = plain(heading, "H1")
@@ -590,7 +593,7 @@ class Page(QWidget):
 
 class OverviewPage(Page):
     def __init__(self, win):
-        super().__init__(win, "Storage overview",
+        super().__init__(win, "Overview",
                          "See where your space goes and reclaim it safely. Nothing is deleted until you confirm.")
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -623,7 +626,9 @@ class OverviewPage(Page):
         specs = [("junk", "Junk files", "Temp files, caches, crash dumps and logs that are safe to remove."),
                  ("large", "Large files", "The biggest files on your drives, sorted by size."),
                  ("old", "Unused files", "Files you have not opened or changed in months."),
-                 ("apps", "Unused apps", "Installed programs you have not launched recently.")]
+                 ("apps", "Unused apps", "Installed programs you have not launched recently."),
+                 ("memory", "Memory", "Running programs, leftover background processes and startup apps."),
+                 ("suggest", "Suggestions", "Checks everything and lists what is worth doing first.")]
         for i, (key, title, desc) in enumerate(specs):
             card = QPushButton()
             card.setObjectName("Card")
@@ -642,7 +647,7 @@ class OverviewPage(Page):
             cl.addStretch(1)
             card.clicked.connect(lambda _=False, k=key: win.go(k, autoscan=True))
             self.card_status[key] = st
-            cards.addWidget(card, i // 2, i % 2)
+            cards.addWidget(card, i // 3, i % 3)
         v.addLayout(cards)
 
         note = QFrame()
@@ -686,16 +691,30 @@ class OverviewPage(Page):
             self.drives.addWidget(card, i // 3, i % 3)
 
 
+class PathDelegate(QStyledItemDelegate):
+    """Shortens long folder paths in the middle, so the folder's own name stays readable."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.textElideMode = Qt.ElideMiddle
+
+
 class JunkPage(Page):
     def __init__(self, win):
         super().__init__(win, "Junk files",
                          "Caches and temporary files that Windows and your apps rebuild on their own. "
-                         "Personal files, passwords and browsing history are never touched.")
+                         "Anything marked “Check first” starts unticked. Passwords and browsing history are never touched.")
         self.scan_btn = button("Scan", "primary", self.scan)
+        add = button("Add folder…", None, self.add_folder)
+        add.setToolTip("Check a temp or cache folder that Clean Buster does not know")
+        self.head_actions.addWidget(add)
         self.head_actions.addWidget(self.scan_btn)
-        self.progress = ProgressRow()
+        self.progress = ProgressRow(cancellable=True)
+        self.progress.stop.clicked.connect(lambda: self.runner and self.runner.cancel())
         self.lay.addWidget(self.progress)
         self.tree = QTreeWidget()
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.setHeaderLabels(["Category", "Impact", "What gets removed", "Items", "Size"])
         self.tree.setRootIsDecorated(True)
         self.tree.setUniformRowHeights(True)
@@ -706,14 +725,15 @@ class JunkPage(Page):
         h.setSectionResizeMode(2, QHeaderView.Stretch)
         h.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        self.tree.setColumnWidth(0, 300)
+        self.tree.setColumnWidth(0, 330)
+        self.tree.setItemDelegateForColumn(0, PathDelegate(self.tree))
         self.tree.setColumnWidth(1, 118)
         self.tree.headerItem().setTextAlignment(3, Qt.AlignRight | Qt.AlignVCenter)
         self.tree.headerItem().setTextAlignment(4, Qt.AlignRight | Qt.AlignVCenter)
         self.tree.headerItem().setToolTip(1, "Click a row's impact to see what cleaning it does")
         self.tree.itemClicked.connect(self._clicked)
         self.tree.itemChanged.connect(lambda *_: self.update_selection())
-        self.empty = label("Click Scan to find junk files. It takes a few seconds.", "Sub")
+        self.empty = label("Click Scan to find junk files. It takes about a minute, because it also looks for temp folders on your drives.", "Sub")
         self.empty.setAlignment(Qt.AlignCenter)
         self.lay.addWidget(self.empty, 1)
         self.lay.addWidget(self.tree, 1)
@@ -724,7 +744,42 @@ class JunkPage(Page):
         self.data = None
         self.runner = None
 
+    def add_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Choose a temp or cache folder")
+        if not path:
+            return
+        path = os.path.normpath(path)
+        why = finder.check_custom(path)
+        if why:
+            return self.win.toast("Folder not added", why, True)
+        folders = settings.custom_folders()
+        if engine.norm(path) not in [engine.norm(f) for f in folders]:
+            settings.set_custom_folders(folders + [path])
+        self.win.toast("Folder added", "It is listed under “Your folders” and starts unticked.")
+        self.scan()
+
+    def _menu(self, pos):
+        item = self.tree.itemAt(pos)
+        c = item and self._cat(item.data(0, Qt.UserRole))
+        if not c or not c.get("locations"):
+            return
+        m = QMenu(self)
+        m.addAction(QAction("What happens if I clean this?", m, triggered=lambda: self._clicked(item, 1)))
+        m.addAction(QAction("Open folder", m, triggered=lambda: os.path.isdir(c["locations"][0]) and os.startfile(c["locations"][0])))
+        if c["meta"].get("kind") == "custom":
+            m.addAction(QAction("Remove from my folders", m, triggered=lambda: self.forget_folder(c["meta"]["path"])))
+        m.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def forget_folder(self, path):
+        settings.set_custom_folders([f for f in settings.custom_folders() if engine.norm(f) != engine.norm(path)])
+        self.scan()
+
+    def _cat(self, cid):
+        return next((x for x in self.data["categories"] if x["id"] == cid), None) if self.data and cid else None
+
     def scan(self):
+        if self.win.busy():
+            return self.win.toast("Another scan is running", "Wait until it is finished, then try again.", True)
         self.scan_btn.setEnabled(False)
         self.progress.start(busy=False)
         self.runner = JobRunner(self, "junk_scan", engine.scan_junk)
@@ -732,13 +787,40 @@ class JunkPage(Page):
         self.runner.finished.connect(self._scanned)
 
     def _scanned(self, job):
+        self.runner = None
         self.scan_btn.setEnabled(True)
-        self.scan_btn.setText("Scan again")
         self.progress.hide()
         if job.status == "error":
             return self.win.toast("Scan failed", job.error, True)
-        self.data = job.result
+        if job.status == "cancelled":
+            self.win.toast("Scan stopped", "Showing what was found so far.")
+        self.load(job.result)
+
+    def load(self, data):
+        self.data = data
+        self.scan_btn.setText("Scan again")
         self.render()
+
+    def select_ids(self, ids):
+        """Tick exactly these rows (used by the Suggestions page)."""
+        ids = set(ids)
+        first = None
+        self.tree.blockSignals(True)
+        for i in range(self.tree.topLevelItemCount()):
+            g = self.tree.topLevelItem(i)
+            hit = False
+            for j in range(g.childCount()):
+                ch = g.child(j)
+                if ch.flags() & Qt.ItemIsUserCheckable:
+                    on = ch.data(0, Qt.UserRole) in ids
+                    ch.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+                    if on:
+                        hit, first = True, first or ch
+            g.setExpanded(hit)
+        self.tree.blockSignals(False)
+        if first:
+            self.tree.scrollToItem(first, QAbstractItemView.PositionAtCenter)
+        self.update_selection()
 
     def render(self):
         self.tree.blockSignals(True)
@@ -761,8 +843,9 @@ class JunkPage(Page):
             for c in items:
                 lvl = c["impact"]["level"]
                 ci = QTreeWidgetItem([c["name"], SHORT[lvl], c["desc"], "" if c["locked"] else f"{c['count']:,}",
-                                      "Needs admin" if c["locked"] else fmt(c["size"])])
+                                      c["locked"] or fmt(c["size"])])
                 ci.setData(0, Qt.UserRole, c["id"])
+                ci.setToolTip(0, c["name"])
                 ci.setIcon(1, QIcon(level_pixmap(lvl)))
                 ci.setForeground(1, level_color(lvl))
                 ci.setToolTip(1, "Click to see what cleaning this does")
@@ -779,10 +862,10 @@ class JunkPage(Page):
                         ci.setForeground(col, QColor(C["faint"]))
                 if c["locked"]:
                     ci.setForeground(4, QColor(C["warn"]))
-                if not c["default"] and usable:
+                if not c["default"] and usable and not c["meta"]:
                     ci.setText(0, c["name"] + "  (optional)")
                 gi.addChild(ci)
-            gi.setExpanded(True)
+            gi.setExpanded(len(items) <= 25 and any(c["size"] for c in items))
         self.tree.blockSignals(False)
         self.empty.hide()
         self.tree.show()
@@ -806,9 +889,10 @@ class JunkPage(Page):
         cid = item.data(0, Qt.UserRole)
         if col != 1 or not cid:
             return
-        c = next(x for x in self.data["categories"] if x["id"] == cid)
-        facts = [("Size", "Needs administrator rights to measure" if c["locked"] else fmt(c["size"])),
-                 ("Items", "—" if c["locked"] else f"{c['count']:,}")]
+        c = self._cat(cid)
+        admin = c["locked"] == "Needs admin"
+        facts = [("Size", "Needs administrator rights to measure" if admin else fmt(c["size"])),
+                 ("Items", "—" if admin else f"{c['count']:,}")]
         if c.get("locations"):
             facts.append(("Location", "\n".join(c["locations"][:4])))
         imp = dict(c["impact"], title=c["desc"])
@@ -828,20 +912,28 @@ class JunkPage(Page):
         ids = set(self.selected())
         sel = [c for c in self.data["categories"] if c["id"] in ids]
         size = sum(c["size"] for c in sel)
-        self.sel_label.setText(f"{len(sel)} categories selected  ·  {fmt(size)}" if sel else "Nothing selected")
+        self.sel_label.setText(f"{len(sel)} item{'s' if len(sel) != 1 else ''} selected  ·  {fmt(size)}" if sel else "Nothing selected")
         self.sel_btn.setEnabled(bool(sel))
 
     def clean(self):
+        if self.win.busy():
+            return self.win.toast("A scan is running", "Wait until it is finished, then try again.", True)
         ids = set(self.selected())
         sel = [c for c in self.data["categories"] if c["id"] in ids]
         size = sum(c["size"] for c in sel)
+        check = [c for c in sel if c["impact"]["level"] != "safe" and c["id"] != "recycle_bin"]
+        warn = []
+        if "recycle_bin" in ids:
+            warn.append("Emptying the Recycle Bin removes everything in it for good.")
+        if check:
+            warn.append(f"{len(check)} marked “Check first” or “Risky”: " + ", ".join(c["name"] for c in check[:3]) +
+                        (" and more" if len(check) > 3 else "") + ". Click Impact in the list to see what each one does.")
         ok = ConfirmDialog(
-            self, f"Clean {fmt(size)} of junk?",
-            f"{len(sel)} categories will be deleted permanently. These are caches and temporary files that are "
-            "rebuilt automatically. Files in use by a running app are skipped.",
-            [(c["name"], fmt(c["size"])) for c in sel],
-            warn="Emptying the Recycle Bin removes everything in it for good." if "recycle_bin" in ids else "",
-            ok_text="Clean now").ask()
+            self, f"Clean {fmt(size)}?",
+            f"{len(sel)} item{'s' if len(sel) != 1 else ''} will be deleted permanently, not moved to the Recycle Bin. "
+            "Files in use by a running app are skipped.",
+            [(c["name"], fmt(c["size"])) for c in sel], warn="\n".join(warn),
+            ok_text="Clean now", ack="I checked these and no longer need them" if check else "").ask()
         if not ok:
             return
         self.sel_btn.setEnabled(False)
@@ -852,6 +944,7 @@ class JunkPage(Page):
         self.runner.finished.connect(self._cleaned)
 
     def _cleaned(self, job):
+        self.runner = None
         self.progress.hide()
         if job.status == "error":
             self.scan_btn.setEnabled(True)
@@ -900,7 +993,8 @@ class FileModel(QAbstractTableModel):
         c = idx.column()
         lvl = r["impact"]["level"]
         if role == Qt.DisplayRole:
-            return [r["name"], SHORT[lvl], r["dir"], r["type"], ago(r["used"]), fmt(r["size"])][c]
+            kind = f"Copy, set {r['copy']}" if r.get("copy") else r["type"]
+            return [r["name"], SHORT[lvl], r["dir"], kind, ago(r["used"]), fmt(r["size"])][c]
         if role == Qt.CheckStateRole and c == 0:
             return Qt.Checked if r["id"] in self.checked else Qt.Unchecked
         if role == Qt.ToolTipRole:
@@ -950,7 +1044,7 @@ class FileModel(QAbstractTableModel):
         if key == "_impact":
             self.rows.sort(key=lambda r: (LEVEL_RANK[r["impact"]["level"]], -r["size"]), reverse=rev)
         else:
-            self.rows.sort(key=lambda r: r[key].lower() if isinstance(r[key], str) else r[key], reverse=rev)
+            self.rows.sort(key=lambda r: (r[key], r.get("copy", 0)) if key == "size" else r[key].lower() if isinstance(r[key], str) else r[key], reverse=rev)
 
     def set_checked_rows(self, rows, on):
         for r in rows:
@@ -1041,6 +1135,13 @@ class FilesPage(Page):
         self.f_q.textChanged.connect(self.refilter)
         tb.addWidget(self.f_q)
         self.lay.addLayout(tb)
+
+        self.only = None
+        self.only_text = label("", "Muted")
+        self.only_row = QWidget()
+        self.only_row.setLayout(hbox(self.only_text, button("Show all files", "link", lambda: self.show_only(None)), "stretch"))
+        self.only_row.hide()
+        self.lay.addWidget(self.only_row)
 
         self.model = FileModel()
         if kind == "old":
@@ -1153,6 +1254,8 @@ class FilesPage(Page):
         if not data:
             return
         self.model.checked.clear()
+        self.only = None
+        self.only_row.hide()
         if self.kind == "large":
             self.typebar.set_types(data["types"])
             parts = [f'<span style="color:{TYPE_COLORS.get(t["type"])}">&#9632;</span> {t["type"]} <b>{fmt(t["size"])}</b>'
@@ -1172,11 +1275,27 @@ class FilesPage(Page):
         self.view.show()
         self.refilter()
 
+    def show_only(self, ids, what=""):
+        """Limit the list to these files whatever the other filters say (used by the Suggestions page)."""
+        self.only = ids
+        self.only_text.setText(f"Showing {what}.")
+        self.only_row.setVisible(ids is not None)
+        self.model.checked.clear()
+        self.refilter()
+
+    def show_stale(self):
+        self.show_only(None)
+        self.f_days.setCurrentIndex(2)
+        self.f_min.setCurrentIndex(2)
+        self.f_imp.setCurrentIndex(2)
+
     def filtered(self):
         data = self.win.storage
         if not data:
             return []
         q = self.f_q.text().lower().strip()
+        if self.only is not None:
+            return [i for i in data["items"] if i["id"] in self.only and (not q or q in i["path"].lower())]
         mn = self.f_min.currentData()
         items = data["items"]
         lv = self.f_imp.currentData()
@@ -1217,6 +1336,8 @@ class FilesPage(Page):
         size = sum(r["size"] for r in rows)
         risky = [r for r in rows if r["impact"]["level"] == "risky"]
         check = [r for r in rows if r["impact"]["level"] == "caution"]
+        picked = {r["id"] for r in rows}
+        every = [g for g in self.win.copies if all(x in picked for x in g)]
         mode = ConfirmDialog(
             self, f"Remove {len(rows):,} file{'s' if len(rows) != 1 else ''} ({fmt(size)})?",
             "Review the list below. These are your own files, so make sure you no longer need them.",
@@ -1224,7 +1345,8 @@ class FilesPage(Page):
             warn=(f"{len(risky)} risky file(s): deleting them may break a program, game, virtual machine or "
                   "database. " if risky else "") +
                  (f"{len(check)} file(s) marked “Check first”. " if check else "") +
-                 ("Click the Impact column for details on each file." if risky or check else ""),
+                 ("Click the Impact column for details on each file. " if risky or check else "") +
+                 (f"You selected every copy of {len(every)} file(s), so none is left." if every else ""),
             mode=True, ok_text="Remove files",
             ack=f"I understand {len(risky)} risky file(s) may break software" if risky else "").ask()
         if not mode:
@@ -1294,7 +1416,11 @@ class AppsPage(Page):
         self.progress.hide()
         if job.status == "error":
             return self.win.toast("Scan failed", job.error, True)
-        self.data = job.result
+        self.load(job.result)
+
+    def load(self, data):
+        self.data = data
+        self.scan_btn.setText("Scan again")
         self.hint.setText("" if self.data["prefetch"] else "Tip: run as administrator for more accurate “last used” dates.")
         self.empty.hide()
         self.table.show()
@@ -1427,6 +1553,7 @@ class MainWindow(QMainWindow):
         self.freed = 0
         self.storage = None
         self.storage_runner = None
+        self.copies = []  # groups of ids with identical content, see set_copies()
 
         root = QWidget()
         root.setObjectName("Main")
@@ -1446,7 +1573,7 @@ class MainWindow(QMainWindow):
         brand = QVBoxLayout()
         brand.setSpacing(0)
         brand.addWidget(label("Clean Buster", "Brand"))
-        brand.addWidget(label("Storage cleaner", "Muted"))
+        brand.addWidget(label("PC cleaner", "Muted"))
         sl.addLayout(hbox(logo, brand, "stretch", spacing=10, margins=(6, 0, 0, 18)))
 
         self.stack = QStackedWidget()
@@ -1455,12 +1582,16 @@ class MainWindow(QMainWindow):
         self.large = FilesPage(self, "large")
         self.old = FilesPage(self, "old")
         self.apps = AppsPage(self)
-        self.pages = {"overview": self.overview, "junk": self.junk, "large": self.large, "old": self.old, "apps": self.apps}
+        from cleanbuster.pages import MemoryPage, SuggestPage  # they build on the widgets in this file
+        self.memory = MemoryPage(self)
+        self.suggest = SuggestPage(self)
+        self.pages = {"overview": self.overview, "junk": self.junk, "large": self.large, "old": self.old, "apps": self.apps,
+                      "memory": self.memory, "suggest": self.suggest}
         self.navs = {}
         group = QButtonGroup(self)
         group.setExclusive(True)
-        for key, text in [("overview", "Overview"), ("junk", "Junk files"), ("large", "Large files"),
-                          ("old", "Unused files"), ("apps", "Unused apps")]:
+        for key, text in [("overview", "Overview"), ("suggest", "Suggestions"), ("junk", "Junk files"), ("large", "Large files"),
+                          ("old", "Unused files"), ("apps", "Unused apps"), ("memory", "Memory")]:
             nb = NavButton(key, text)
             nb.clicked.connect(lambda _=False, k=key: self.go(k))
             group.addButton(nb)
@@ -1493,6 +1624,8 @@ class MainWindow(QMainWindow):
     def go(self, key, autoscan=False):
         self.navs[key].setChecked(True)
         self.stack.setCurrentWidget(self.pages[key])
+        if key == "memory" and not self.memory.data:
+            self.memory.scan()
         if autoscan:
             if key == "junk" and not self.junk.data:
                 self.junk.scan()
@@ -1500,6 +1633,29 @@ class MainWindow(QMainWindow):
                 self.scan_storage()
             elif key == "apps" and not self.apps.data:
                 self.apps.scan()
+            elif key == "suggest" and not self.suggest.data:
+                self.suggest.scan()
+
+    def busy(self):
+        """A disk scan or cleaning job is running."""
+        return bool(self.junk.runner or self.storage_runner or self.suggest.runner)
+
+    def set_copies(self, groups):
+        """Remember which files are exact copies of each other and number the sets."""
+        self.copies = groups
+        numbers = {x: n for n, g in enumerate(groups, 1) for x in g}
+        for i in self.storage["items"]:
+            i["copy"] = numbers.get(i["id"], 0)
+
+    def load_results(self, data):
+        """Hand the results of "Analyze my PC" to the pages that show them."""
+        self.storage = data["storage"]
+        self.copies = []
+        self.junk.load(data["junk"])
+        self.apps.load(data["apps"])
+        self.memory.load(data["memory"])
+        for p in (self.large, self.old):
+            p.on_scan_done()
 
     def set_badge(self, key, text):
         self.navs[key].badge.setText(text)
@@ -1513,8 +1669,8 @@ class MainWindow(QMainWindow):
 
     # storage scan shared by Large + Unused pages
     def scan_storage(self):
-        if self.storage_runner:
-            return
+        if self.busy():
+            return self.toast("Another scan is running", "Wait until it is finished, then try again.", True)
         scope = self.large.scope.currentData()
         roots = [scope] if scope and scope != "__pick" else \
             [d["root"] for d in engine.fixed_drives() if not d["virtual"]]
@@ -1534,6 +1690,7 @@ class MainWindow(QMainWindow):
             self.toast("Scan failed", job.error, True)
         else:
             self.storage = job.result
+            self.copies = []
             if job.status == "cancelled":
                 self.toast("Scan stopped", "Showing what was found so far.")
         for p in (self.large, self.old):
@@ -1552,6 +1709,8 @@ class MainWindow(QMainWindow):
                 return self.toast("Delete failed", job.error, True)
             r = job.result
             gone = set(r["done"])
+            self.copies = [[x for x in g if x not in gone] for g in self.copies]
+            self.copies = [g for g in self.copies if len(g) > 1]
             self.storage["items"] = [i for i in self.storage["items"] if i["id"] not in gone]
             for p in (self.large, self.old):
                 p.model.checked -= gone

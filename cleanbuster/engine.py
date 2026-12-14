@@ -13,7 +13,9 @@ import ctypes
 import fnmatch
 import glob
 import heapq
+import itertools
 import os
+import re
 import stat
 import string
 import threading
@@ -21,7 +23,7 @@ import time
 import uuid
 from ctypes import wintypes
 
-from . import impact
+from . import finder, impact
 from .rules import RULES
 
 REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
@@ -81,12 +83,19 @@ def start_job(kind, fn, *args):
 
 # Results of the latest scans, keyed by id. Deletion only works on these.
 STATE = {"junk": {}, "files": {}}
+scan_numbers = itertools.count(1)  # makes ids unique per scan, so an id from an older list can never hit a different item
 _state_lock = threading.Lock()
 
 
 # --------------------------------------------------------------------------
 # Drives
 # --------------------------------------------------------------------------
+def is_virtual_device(device):
+    """Local disks and USB sticks sit on \\Device\\HarddiskVolume<n>. Google Drive, SUBST and similar drives do not,
+    even when they report a normal volume name. Reading a cloud drive downloads its files, so scans leave them out."""
+    return not re.match(r"\\Device\\HarddiskVolume\d+$", device, re.I)
+
+
 def fixed_drives():
     out = []
     mask = ctypes.windll.kernel32.GetLogicalDrives()
@@ -103,9 +112,9 @@ def fixed_drives():
             continue
         label = ctypes.create_unicode_buffer(261)
         ctypes.windll.kernel32.GetVolumeInformationW(root, label, 261, None, None, None, None, 0)
-        # Virtual drives (Google Drive, OneDrive-style mounts, SUBST) have no real volume behind them.
-        vol = ctypes.create_unicode_buffer(64)
-        virtual = not ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(root, vol, 64)
+        device = ctypes.create_unicode_buffer(512)
+        ctypes.windll.kernel32.QueryDosDeviceW(root[:2], device, 512)
+        virtual = is_virtual_device(device.value)
         out.append(dict(root=root, label=label.value or ("Local Disk" if dtype == 3 else "Removable"),
                         total=total, used=used, free=free, removable=dtype == 2, virtual=virtual,
                         system=norm(root) == norm(os.environ.get("SystemDrive", "C:") + "\\")))
@@ -143,6 +152,8 @@ def empty_recycle_bin():
 # Junk scan / clean
 # --------------------------------------------------------------------------
 def expand_bases(rule):
+    if rule.get("literal"):  # exact paths from finder.py (may contain [ ], which glob would misread)
+        return [os.path.abspath(p) for p in rule["paths"] if os.path.isdir(p) and not is_reparse(os.lstat(p))]
     bases = []
     for p in rule["paths"]:
         p = os.path.expandvars(p)
@@ -199,9 +210,50 @@ def walk_files(base, job=None):
                     yield e.path, st
 
 
-def scan_junk(job, rules=None):
-    rules = rules or RULES
+def local_roots():
+    return [d["root"] for d in fixed_drives() if not d["virtual"]]
+
+
+def _keep(rule, path):
+    """Creative project files (Blender autosaves ...) are never treated as temp files."""
+    return rule["min_age_h"] and path.rsplit(".", 1)[-1].lower() in impact.PROJECT_EXT
+
+
+def programs_in_use():
+    """[(program name, folder + command line)] of everything running, for used_by()."""
+    import psutil
+    out = []
+    for p in psutil.process_iter():
+        if p.pid == os.getpid():
+            continue
+        text = []
+        for get in (p.cwd, p.exe, lambda: " ".join(p.cmdline())):
+            try:
+                text.append(get() or "")
+            except (psutil.Error, OSError):
+                pass
+        try:
+            out.append((p.name(), os.path.normcase((" | ".join(text)).replace("/", os.sep)) + " "))
+        except (psutil.Error, OSError):
+            continue
+    return out
+
+
+def used_by(folder, programs):
+    f = norm(folder)
+    for name, text in programs:
+        if any(f + end in text for end in (os.sep, '"', " ")):
+            return name
+    return None
+
+
+def scan_junk(job, rules=None, roots=None):
     admin = is_admin()
+    if rules is None:
+        job.progress = dict(step=0, total=100, label="drives for temp and project folders")
+        impact.install_owners(refresh=True)
+        rules = RULES + finder.find_all(job, roots if roots is not None else local_roots())
+    running = programs_in_use() if any(r.get("whole") for r in rules) else []
     now = time.time()
     seen = set()
     cats = {}
@@ -211,8 +263,8 @@ def scan_junk(job, rules=None):
             break
         job.progress = dict(step=i + 1, total=len(rules), label=rule["name"])
         entry = dict(id=rule["id"], name=rule["name"], group=rule["group"], desc=rule["desc"],
-                     admin=rule["admin"], default=rule["default"], size=0, count=0,
-                     locked=rule["admin"] and not admin,
+                     admin=rule["admin"], default=rule["default"], size=0, count=0, meta=rule.get("meta", {}),
+                     locked="Needs admin" if rule["admin"] and not admin else "",
                      impact=dict(level=rule.get("impact", ("safe", []))[0],
                                  effects=list(rule.get("impact", ("safe", ["Rebuilt automatically."]))[1])))
         if rule["special"] == "recycle_bin":
@@ -224,25 +276,37 @@ def scan_junk(job, rules=None):
         bases = expand_bases(rule)
         files = []
         min_age = rule["min_age_h"] * 3600
-        for base in bases:
-            for path, st in walk_files(base, job):
-                if rule["pattern"] != "*" and not fnmatch.fnmatch(os.path.basename(path).lower(), rule["pattern"].lower()):
-                    continue
-                if min_age and now - st.st_mtime < min_age:
-                    continue
-                key = norm(path)
-                if key in seen:
-                    continue
-                seen.add(key)
-                files.append((path, st.st_size))
-                entry["size"] += st.st_size
-                entry["count"] += 1
+        if rule.get("whole"):  # a generated folder that goes as a whole: only its size is kept in memory
+            for base in bases:
+                for _, st in walk_files(base, job):
+                    entry["size"] += st.st_size
+                    entry["count"] += 1
+            user = used_by(rule["meta"]["project"], running)
+            if user:
+                entry["locked"] = "In use"
+                entry["desc"] = f"In use by {user}. " + entry["desc"]
+        else:
+            for base in bases:
+                for path, st in walk_files(base, job):
+                    if rule["pattern"] != "*" and not fnmatch.fnmatch(os.path.basename(path).lower(), rule["pattern"].lower()):
+                        continue
+                    if min_age and now - st.st_mtime < min_age or _keep(rule, path):
+                        continue
+                    key = norm(path)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    files.append((path, st.st_size))
+                    entry["size"] += st.st_size
+                    entry["count"] += 1
+        if rule.get("found") and rule["meta"]["kind"] != "custom" and entry["size"] < finder.MIN_FOUND:
+            continue
         cats[rule["id"]] = dict(rule=rule, bases=bases, files=files)
         entry["locations"] = bases[:6]
         summary.append(entry)
     with _state_lock:
         STATE["junk"] = cats
-    return dict(categories=[s for s in summary], admin=admin)
+    return dict(categories=summary, admin=admin)
 
 
 def _inside(path, bases):
@@ -285,11 +349,46 @@ def _prune_empty_dirs(base, job=None):
             pass
 
 
+def _remove_tree(base, job):
+    """Remove a generated folder completely. Links inside it are unlinked, never followed."""
+    freed, removed, failed = 0, 0, 0
+    dirs, stack = [], [base]
+    while stack and not job.cancelled:
+        d = stack.pop()
+        dirs.append(d)
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            failed += 1
+            continue
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)
+                if is_reparse(st):
+                    (os.rmdir if st.st_file_attributes & 0x10 else os.unlink)(e.path)  # the link only
+                elif stat.S_ISDIR(st.st_mode):
+                    stack.append(e.path)
+                elif _remove_file(e.path):
+                    freed += st.st_size
+                    removed += 1
+                else:
+                    failed += 1
+            except OSError:
+                failed += 1
+    for d in reversed(dirs):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    return freed, removed, failed
+
+
 def clean_junk(job, ids):
     with _state_lock:
         cats = {i: STATE["junk"].get(i) for i in ids}
     results = []
     freed_total = 0
+    running = programs_in_use() if any(c and c["rule"].get("whole") for c in cats.values()) else []
     for n, cid in enumerate(ids):
         cat = cats.get(cid)
         if not cat or job.cancelled:
@@ -304,7 +403,16 @@ def clean_junk(job, ids):
             else:
                 after, _ = recycle_bin_info()
                 freed = max(0, before - after)
+        elif rule.get("whole"):
+            if used_by(rule["meta"]["project"], running):  # started since the scan
+                failed = 1
+            else:
+                for b in cat["bases"]:
+                    if os.path.isdir(b) and not is_reparse(os.lstat(b)) and not is_protected(b):
+                        f, r, x = _remove_tree(b, job)
+                        freed, removed, failed = freed + f, removed + r, failed + x
         else:
+            min_age = rule["min_age_h"] * 3600
             bases = cat["bases"]
             for path, size in cat["files"]:
                 if job.cancelled:
@@ -313,9 +421,12 @@ def clean_junk(job, ids):
                     failed += 1
                     continue
                 try:
-                    if is_reparse(os.lstat(path)):
+                    st = os.lstat(path)
+                    if is_reparse(st):
                         failed += 1
                         continue
+                    if min_age and time.time() - st.st_mtime < min_age:
+                        continue  # written again since the scan
                 except FileNotFoundError:
                     continue
                 except OSError:
@@ -433,8 +544,9 @@ def scan_storage(job, roots, min_size=10 * 1024 ** 2, keep=8000):
                                             elapsed=round(time.time() - t0, 1))
     recs = sorted((r for _, _, r in heap), key=lambda r: -r[1])
     items, state = [], {}
+    scan_no = next(scan_numbers)
     for i, (path, size, mtime, atime, ext, t) in enumerate(recs):
-        fid = f"f{i}"
+        fid = f"f{scan_no}-{i}"
         state[fid] = dict(path=path, size=size)
         items.append(dict(id=fid, path=path, name=os.path.basename(path), dir=os.path.dirname(path),
                           size=size, mtime=mtime, atime=atime, used=max(mtime, atime), ext=ext, type=t,

@@ -92,6 +92,7 @@ def scan_apps(job):
     seen = set()
     items = []
     APPS.clear()
+    scan_no = next(engine.scan_numbers)
     for hive, view, scope in SOURCES:
         try:
             root = winreg.OpenKey(hive, UNINSTALL, 0, winreg.KEY_READ | view)
@@ -142,7 +143,7 @@ def scan_apps(job):
                             if t > last:
                                 last, how = t, "file access"
                     runtime = bool(RUNTIME_RE.search(name))
-                    aid = f"a{len(items)}"
+                    aid = f"a{scan_no}-{len(items)}"
                     APPS[aid] = dict(name=name, uninstall=uninstall, quiet=_val(k, "QuietUninstallString"))
                     items.append(dict(id=aid, name=name, publisher=_val(k, "Publisher") or "", version=str(version),
                                       size=int(size_kb) * 1024 if isinstance(size_kb, int) else None,

@@ -2,7 +2,7 @@
 ; AppVersion, and SIGN=1 plus a "cbsign" sign tool when a certificate is available.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #define AppName "Clean Buster"
 #define AppPublisher "Clean Buster Project"
